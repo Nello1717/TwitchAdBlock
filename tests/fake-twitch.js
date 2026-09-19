@@ -8,6 +8,8 @@
 //  - such sessions label live segments with a program date time that is ~780ms off
 //  - ad segments are titled "Amazon|..." and announced by a twitch-stitched-ad DATERANGE
 //  - some breaks only announce the ad (DATERANGE markers) while every segment stays live
+//  - channel-wide breaks (seen on 24/7 channels) reach every full quality session at once; a session opened during one
+//    joins it a few ticks later with a full break of its own. The 360p autoplay/android session stays ad-free.
 
 const FULL_LADDER = [
     { name: '1080p60', resolution: '1920x1080', fps: '60.000', bandwidth: 6000000 },
@@ -21,8 +23,10 @@ const BASE_TIME = Date.parse('2026-09-13T01:00:00.000Z');
 
 class FakeTwitch {
     // plan(playerType, sessionNumber) -> { preroll, midrolls: [{ start, length }], markerOnly: [{ start, length }] }
-    constructor(plan) {
+    // channelBreaks: [{ start, length, joinDelay }] for every full quality session
+    constructor(plan, { channelBreaks = [] } = {}) {
         this.plan = plan;
+        this.channelBreaks = channelBreaks;
         this.tick = 1000;
         this.sessions = new Map();
         this.sessionCount = 0;
@@ -63,7 +67,12 @@ class FakeTwitch {
 
     isAd(session, tick) {
         if (session.preroll && tick < session.start + session.preroll) return true;
-        return session.midrolls.some((m) => tick >= m.start && tick < m.start + m.length);
+        if (session.midrolls.some((m) => tick >= m.start && tick < m.start + m.length)) return true;
+        if (session.playerType === 'autoplay') return false;
+        return this.channelBreaks.some((b) => {
+            const start = session.start <= b.start ? b.start : session.start + (b.joinDelay || 3);
+            return session.start < b.start + b.length && tick >= start && tick < start + b.length;
+        });
     }
 
     mediaPlaylist(id, variantName) {

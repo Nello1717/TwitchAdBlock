@@ -10,8 +10,8 @@ const Lib = createPlaylistLib();
 const MASTER_URL = 'https://usher.ttvnw.net/api/channel/hls/somechannel.m3u8?allow_source=true&play_session_id=abc&p=1&token=' + encodeURIComponent(JSON.stringify({ player_type: 'popout' })) + '&sig=x';
 
 // Runs workerMain against FakeTwitch, playing the role of both the page (access tokens) and the video player.
-function createHarness(plan, settings = {}, tuning = {}) {
-    const twitch = new FakeTwitch(plan);
+function createHarness(plan, settings = {}, tuning = {}, twitchOptions = {}) {
+    const twitch = new FakeTwitch(plan, twitchOptions);
     const listeners = [];
     const statuses = [];
     const scope = {
@@ -300,4 +300,68 @@ test('failed access token requests fall back gracefully', async () => {
     assert.ok(segmentsOf(harness.outputs.at(-1).text).every((uri) => uri.startsWith('1/1080p60/')), 'main session resumes after its preroll');
     const playerTypes = DEFAULT_SETTINGS.backupPlayerTypes.length + (DEFAULT_SETTINGS.fallbackMode === 'lowres' ? DEFAULT_SETTINGS.fallbackPlayerTypes.length : 0);
     assert.equal(usherRequests, 1 + playerTypes, 'failing player types are not retried on every refresh');
+});
+
+test('channel-wide ad break: keeps the backups, shows 360p until the break ends, never flips to a joining session', async () => {
+    const run = async (fallbackMode) => {
+        const harness = createHarness(() => ({}), { fallbackMode }, { warmStartDelayMs: 0, warmPollMs: 10, sessionMaxAdMs: 250 }, { channelBreaks: [{ start: 1008, length: 30, joinDelay: 3 }] });
+        const [source] = await harness.openStream();
+        let sessionsAtBreak = 0;
+        // Without the channel-wide detection, backups would be replaced ~250 ms into the ~500 ms break.
+        for (let i = 0; i < 50; i++) {
+            await harness.refresh(source.url);
+            if (harness.twitch.tick === 1008) sessionsAtBreak = harness.twitch.sessionCount;
+            await sleep(15);
+        }
+        assertPlayerView(harness.outputs);
+        return { harness, sessionsAtBreak };
+    };
+
+    const { harness, sessionsAtBreak } = await run('lowres');
+    const during = harness.statuses.filter((s) => s.adActive);
+    const firstLowres = during.findIndex((s) => s.mode === 'lowres');
+    assert.ok(firstLowres >= 0, 'plays the 360p stream during the break');
+    assert.ok(during.slice(firstLowres).every((s) => s.mode === 'lowres'), `no brief switches to full quality: ${during.map((s) => s.mode)}`);
+    assert.ok(during.some((s) => s.channelBreak), 'the break is reported as channel-wide');
+    assert.equal(harness.twitch.sessionCount, sessionsAtBreak, 'no backups are replaced during the break');
+    assert.equal(harness.statuses.at(-1).mode, 'main', 'back on the main session after the break');
+
+    const hold = await run('hold');
+    const holdModes = hold.harness.statuses.filter((s) => s.adActive).map((s) => s.mode);
+    assert.ok(holdModes.slice(holdModes.indexOf('hold')).every((mode) => mode === 'hold'), `waits once, without interruptions: ${holdModes}`);
+    assert.equal(hold.harness.statuses.at(-1).mode, 'main');
+});
+
+test('backups stuck in ads of their own are still replaced during an ad', async () => {
+    // Backups start with a very long preroll of their own; the player's session gets an unrelated midroll much later.
+    const plan = (playerType, n) => (n === 1 ? { midrolls: [{ start: 1030, length: 20 }] } : n <= 6 ? { preroll: 500 } : {});
+    const harness = createHarness(plan, { fallbackMode: 'lowres' }, { warmStartDelayMs: 0, warmPollMs: 10, sessionMaxAdMs: 60 });
+    const [source] = await harness.openStream();
+    for (let i = 0; i < 45; i++) {
+        await harness.refresh(source.url);
+        await sleep(15);
+    }
+    assertPlayerView(harness.outputs);
+    assert.ok(harness.twitch.sessionCount > 6, 'stuck backups were replaced');
+    assert.ok(harness.statuses.some((s) => s.adActive && s.mode === 'backup' && !s.channelBreak), 'a replacement played the ad break at full quality');
+});
+
+test('a reloaded player keeps the running backups, so its own preroll plays at full quality', async () => {
+    // Sessions 2-6 are the backups; session 7 is the reloaded player's new session, which starts with a preroll.
+    const plan = (playerType, n) => (n === 7 ? { preroll: 10 } : {});
+    const harness = createHarness(plan, { fallbackMode: 'lowres' }, { warmStartDelayMs: 0, warmPollMs: 10 });
+    const [first] = await harness.openStream();
+    for (let i = 0; i < 5; i++) {
+        await harness.refresh(first.url);
+        await sleep(25);
+    }
+    assert.equal(harness.twitch.sessionCount, 6, 'player session and five backups');
+
+    const [reloaded] = await harness.openStream();
+    for (let i = 0; i < 15; i++) await harness.refresh(reloaded.url);
+    assert.equal(harness.twitch.sessionCount, 7, 'no new backup sessions after the reload');
+    const modes = harness.statuses.filter((s) => s.adActive).map((s) => s.mode);
+    assert.equal(modes[0], 'backup', `the preroll plays at full quality from the start: ${modes}`);
+    assert.ok(!modes.includes('lowres') && !modes.includes('hold'));
+    assert.equal(harness.statuses.at(-1).mode, 'main');
 });

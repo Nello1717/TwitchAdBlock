@@ -18,7 +18,7 @@ twitch-videoad.js text/javascript
 (function (root) {
     'use strict';
     if (/(^|\.)twitch\.tv$/.test(document.location.hostname) === false) { return; }
-    const VERSION = '1.3.0';
+    const VERSION = '1.3.1';
     const MESSAGE_TAG = '__twitchAdBlockHQ';
     const SETTINGS_STORAGE_KEY = 'twitchAdBlockHQ.settings';
     const DEFAULT_SETTINGS = {
@@ -64,7 +64,8 @@ twitch-videoad.js text/javascript
         sessionRetryMs: 5000, // Delay before a failed backup session is opened again (doubles on repeated failures)
         sessionRetryMaxMs: 60000, // Longest delay between retries of a failing player type
         sessionLingerMs: 30000, // Keep backup sessions this long after an ad, in case ad markers come back
-        sessionMaxAdMs: 90000, // Replace a backup session that has shown ads for this long
+        sessionMaxAdMs: 90000, // Replace a backup session that has shown ads for this long (except during channel-wide breaks)
+        channelBreakWindowMs: 30000, // Ads starting this close together on every session count as one channel-wide break
         sessionMaxAgeMs: 600000, // Replace backup sessions around this age, between ads (access tokens expire after ~20 min)
         warmStartDelayMs: 15000, // Open warm backup sessions this long after a stream starts, so they don't slow down its start
         warmPollMs: 10000, // How often warm backup sessions are checked between ads
@@ -543,8 +544,14 @@ twitch-videoad.js text/javascript
             const variants = Lib.parseMaster(text);
             if (!variants.length) return;
             const channel = decodeURIComponent(usherUrl.pathname.split('/').pop().replace(/\.m3u8$/, '')).toLowerCase();
+            // A reloaded player keeps the backup sessions already running for the channel. New ones would start with
+            // prerolls of their own, just when the reloaded player's new session may get one too.
+            const previous = [...streams.values()]
+                .filter((s) => s.channel === channel && now() - s.lastRequestAt < tuning.streamIdleMs)
+                .sort((a, b) => b.lastRequestAt - a.lastRequestAt)[0];
             const stream = {
-                id: nextId++, channel, usherUrl, variants, sessions: new Map(), failures: new Map(), cleanSince: 0, lastVariant: null, warmTimer: null,
+                id: nextId++, channel, usherUrl, variants, sessions: previous ? previous.sessions : new Map(), failures: previous ? previous.failures : new Map(),
+                cleanSince: 0, lastVariant: null, warmTimer: null, mainAdSince: 0,
                 sequence: Lib.createSequenceState(), lastRequestAt: now(), adActive: false, statusKey: null,
             };
             streams.set(stream.id, stream);
@@ -607,6 +614,11 @@ twitch-videoad.js text/javascript
             const main = Lib.parseMedia(text, entry.memo);
             Lib.rememberSequence(entry.memo, main);
             const mainShowingAd = simulating || Lib.isShowingAd(main);
+            if (!mainShowingAd) {
+                stream.mainAdSince = 0;
+            } else if (!stream.mainAdSince) {
+                stream.mainAdSince = now();
+            }
             const mainClean = !simulating && !main.hasAdMarkers && !Lib.hasAdSegments(main);
             if (!mainClean) stream.cleanSince = 0;
             // Sessions that showed an ad number their segments from 0; those always need rewriting.
@@ -672,6 +684,7 @@ twitch-videoad.js text/javascript
                 source: source ? source.label : null,
                 resumedAfterGap: !!change.resumedAfterGap,
                 changedRendition: !!change.changedRendition,
+                channelBreak: mainShowingAd && inChannelBreak(stream),
             });
             if (settings.debug && timeline.segments.length) {
                 const last = timeline.segments[timeline.segments.length - 1];
@@ -702,15 +715,22 @@ twitch-videoad.js text/javascript
         }
         function ensureSessions(stream) {
             const time = now();
+            if (inChannelBreak(stream)) {
+                // A new session would join the break with a full break of its own: keep these, they end with it.
+                for (const session of stream.sessions.values()) {
+                    if (session.kind === 'full' && session.adSince) session.channelBreakAdSince = session.adSince;
+                }
+            }
             for (const candidate of candidates()) {
                 const session = stream.sessions.get(candidate.key);
                 const failure = stream.failures.get(candidate.key);
                 // A player type that keeps failing (e.g. GQL "server error") is retried less and less often.
                 const coolingDown = failure && time - failure.at < Math.min(tuning.sessionRetryMs * 2 ** (failure.count - 1), tuning.sessionRetryMaxMs);
+                const maxAdMs = session && session.adSince && session.adSince === session.channelBreakAdSince ? tuning.sessionMaxAdMs * 3 : tuning.sessionMaxAdMs;
                 // Warm sessions are renewed gracefully before this; this only replaces sessions close to token expiry.
                 const replace = !session
                     || session.state === 'failed'
-                    || (session.adSince && time - session.adSince > tuning.sessionMaxAdMs)
+                    || (session.adSince && time - session.adSince > maxAdMs)
                     || time - session.createdAt > tuning.sessionMaxAgeMs * 1.8;
                 if (replace && !coolingDown) {
                     stream.sessions.set(candidate.key, openSession(stream, candidate));
@@ -724,6 +744,15 @@ twitch-videoad.js text/javascript
             failure.at = now();
             stream.failures.set(session.key, failure);
             log(`backup ${session.key} failed (${failure.count}x): ${reason}`);
+        }
+        // Some ad breaks run on the whole channel at once (seen on 24/7 rebroadcast channels): every session shows the same
+        // break, and a session opened during it joins with a full break of its own a few seconds later. Replacing backups
+        // then only causes brief switches to full quality and backups that stay in ads after the break. Recognised when
+        // every full quality backup went into its ad around the time the player's session did.
+        function inChannelBreak(stream) {
+            if (!stream.mainAdSince) return false;
+            const full = [...stream.sessions.values()].filter((session) => session.kind === 'full' && session.state === 'ready');
+            return full.length >= 2 && full.every((session) => session.adSince && Math.abs(session.adSince - stream.mainAdSince) <= tuning.channelBreakWindowMs);
         }
         // Backup sessions are kept for a while after an ad: Twitch sometimes shows ad markers again moments later.
         function releaseIdleSessions(stream) {
@@ -754,7 +783,11 @@ twitch-videoad.js text/javascript
             if (typeof stream.warmTimer.unref === 'function') stream.warmTimer.unref();
         }
         async function warmSessions(stream) {
+            await pollWarmSessions(stream);
+            // After polling, so decisions about sessions in ads use their current state.
             ensureSessions(stream);
+        }
+        async function pollWarmSessions(stream) {
             const target = stream.lastVariant;
             if (!target) return;
             const polls = [];
@@ -889,7 +922,7 @@ twitch-videoad.js text/javascript
             };
         }
         function reportStatus(stream, status) {
-            const full = Object.assign({ channel: stream.channel, adActive: false, mode: null, quality: null, sourceQuality: null, source: null, resumedAfterGap: false, changedRendition: false }, status);
+            const full = Object.assign({ channel: stream.channel, adActive: false, mode: null, quality: null, sourceQuality: null, source: null, resumedAfterGap: false, changedRendition: false, channelBreak: false }, status);
             const disrupted = full.resumedAfterGap || full.changedRendition;
             const key = JSON.stringify(Object.assign({}, full, { resumedAfterGap: false, changedRendition: false }));
             if (key === stream.statusKey && !disrupted) return;
@@ -1209,6 +1242,7 @@ twitch-videoad.js text/javascript
         if (status.adActive && status.mode === 'hold') {
             // Keep naming the quality being watched, not the one automatic quality steps down to while starved.
             showWaitOverlay('hold', waitOverlay.reason === 'hold' && waitOverlay.detail ? waitOverlay.detail : status.quality);
+            waitOverlay.channelBreak = !!status.channelBreak;
         } else if (waitOverlay.reason === 'hold') {
             showWaitOverlay('resuming', 'The ad is over');
         }
@@ -1456,10 +1490,12 @@ twitch-videoad.js text/javascript
         let text;
         if (status.mode === 'backup') {
             text = `Ad blocked · ${status.quality}`;
+        } else if (status.mode === 'lowres' && status.channelBreak) {
+            text = `Ad blocked · ${status.sourceQuality} until the channel-wide ad break ends`;
         } else if (status.mode === 'lowres') {
             text = `Ad blocked · ${status.sourceQuality} until ${status.quality} is ad-free`;
         } else if (status.mode === 'hold') {
-            text = `Ad blocked · waiting for an ad-free ${status.quality} stream`;
+            text = status.channelBreak ? 'Ad blocked · waiting for the channel-wide ad break to end' : `Ad blocked · waiting for an ad-free ${status.quality} stream`;
         } else {
             text = 'Ad blocked';
         }
@@ -1468,7 +1504,7 @@ twitch-videoad.js text/javascript
     }
     // Covers the player while it waits for an ad-free stream or is being restarted, so Twitch's OFFLINE screen or a
     // frozen picture doesn't look like a crash. Only shown once the picture has actually stopped; clicks go through.
-    const waitOverlay = { reason: null, detail: '', since: 0, element: null, timer: null, video: null, lastTime: -1, lastProgressAt: 0, visible: false };
+    const waitOverlay = { reason: null, detail: '', channelBreak: false, since: 0, element: null, timer: null, video: null, lastTime: -1, lastProgressAt: 0, visible: false };
     function showWaitOverlay(reason, detail) {
         if (waitOverlay.reason !== reason) waitOverlay.since = Date.now();
         waitOverlay.reason = reason;
@@ -1505,7 +1541,8 @@ twitch-videoad.js text/javascript
         const seconds = Math.floor((now - waitOverlay.since) / 1000);
         const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
         if (waitOverlay.reason === 'hold') {
-            setWaitOverlayVisible(true, 'Ad break blocked', `Waiting for an ad-free ${[waitOverlay.detail, 'stream'].filter(Boolean).join(' ')} · ${elapsed}`);
+            const waitingFor = waitOverlay.channelBreak ? 'the channel-wide ad break to end' : `an ad-free ${[waitOverlay.detail, 'stream'].filter(Boolean).join(' ')}`;
+            setWaitOverlayVisible(true, 'Ad break blocked', `Waiting for ${waitingFor} · ${elapsed}`);
         } else {
             setWaitOverlayVisible(true, 'Resuming the stream…', waitOverlay.detail);
         }

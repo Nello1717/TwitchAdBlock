@@ -23,7 +23,7 @@ On Chromium browsers with Manifest V3 userscript managers, enable *Allow user sc
 4. Restart the browser.
 
 uBlock Origin keeps its downloaded copy of the script until the address changes; restarting or "Update now" doesn't
-refresh it. To get a new version, add or change a version suffix at the end of the address, e.g. `...ublock-origin.js?v=1.3.0`,
+refresh it. To get a new version, add or change a version suffix at the end of the address, e.g. `...ublock-origin.js?v=1.3.1`,
 and click *Apply changes*.
 
 Don't combine it with other Twitch-specific ad blockers.
@@ -39,8 +39,14 @@ These observations come from live twitch.tv playlists (September 2026):
 - Twitch stitches ads into the HLS media playlist of each playback session (access token). Full-quality player
   types (`site`, `embed`, `popout`, `frontpage`, …) get ads. The preview player types that stay ad-free (`autoplay`,
   `picture-by-picture`) only offer **360p and 160p**. Falling back to them is where the quality drop comes from.
-- Ads are decided **per session**. When your session shows an ad, another fresh full-quality session is often
-  ad-free. If it has its own preroll, that preroll ends after ~15–30 seconds just by polling its playlist.
+- On most channels, ads are decided **per session**. When your session shows an ad, another fresh full-quality
+  session is often ad-free. If it has its own preroll, that preroll ends after ~15–30 seconds just by polling its
+  playlist.
+- Some channels run **channel-wide ad breaks** instead: every session goes into the same break at the same moment,
+  whatever its player type, and a session opened during the break joins it a few seconds later with a full break of
+  its own. On the 24/7 rebroadcast channel jynxzi247 these breaks came every ~8 minutes and lasted ~3 minutes (six
+  30-second ads). The only sessions that stayed ad-free were 360p ones (`autoplay` / `picture-by-picture` on
+  Android). During such a break no ad-free full-quality stream exists anywhere.
 - Every session carries the **same live segments**: identical sequence numbers, timestamps and segment durations.
   A session that started with an ad numbers its segments from 0, but `#EXT-X-TWITCH-LIVE-SEQUENCE` always holds the
   channel-wide number of its first live segment.
@@ -71,7 +77,9 @@ These observations come from live twitch.tv playlists (September 2026):
 6. If no ad-free stream at your quality exists yet (e.g. every session is in the same midroll), the `fallbackMode`
    setting decides what happens:
    - `lowres` (default): show the best lower-quality ad-free stream (usually 360p) for that gap. Switch back to your
-     quality the moment any session offers it ad-free. With warm backups this gap is usually short or absent.
+     quality the moment any session offers it ad-free. With warm backups this gap is usually short or absent when ads
+     are per session. During a channel-wide ad break it lasts as long as the break (often 1–3 minutes), and the
+     notice on the player says so.
    - `hold`: never lower the quality. The picture stops behind an *Ad break blocked* overlay with a timer while the
      script keeps checking. As soon as your session or a backup is ad-free at your quality, playback continues at the
      live edge. Twitch's player often stops itself during such a wait and can stay stuck behind its OFFLINE screen, so
@@ -133,8 +141,13 @@ dropped, so the new defaults apply.
 
 - During ads, the script can only play a quality that some Twitch session delivers ad-free. It checks several
   sessions at once. If none qualifies, `hold` waits and `lowres` shows lower quality; it never shows the ad.
-- While `hold` waits, Twitch's automatic quality selection may step down; it recovers after the ad. Choosing a
-  fixed quality in the player avoids this.
+- Channel-wide ad breaks (see above) can't be played around at full quality: `lowres` shows 360p and `hold` waits
+  for the whole break. The script recognises them (every backup goes into an ad together with your session) and then
+  keeps its backups instead of opening new ones, which would only join the break with a full break of their own.
+  Picking a fixed quality in the player doesn't change this.
+- With *Auto* quality, Twitch's player may step down while `hold` waits, or right after `lowres` switches back to full
+  quality (once seen: 160p for ~30 seconds after a break). It recovers on its own. Choosing a fixed quality in the
+  player avoids this.
 - A player type that keeps failing (Twitch sometimes answers token requests for `embed` with a GQL "server error")
   is retried with increasing delays, up to once a minute. Warm backup sessions are renewed about every 10 minutes;
   each one costs a small playlist request every 10 seconds (no video is downloaded until it is used).
@@ -147,7 +160,7 @@ dropped, so the new defaults apply.
 
 ## Troubleshooting
 
-- **Is it running?** The console should show `[TwitchAdBlockHQ] v1.3.0 active`. With `debug: true` it also logs
+- **Is it running?** The console should show `[TwitchAdBlockHQ] v1.3.1 active`. With `debug: true` it also logs
   `worker hooks installed` when a stream loads.
 - **Try the ad path without waiting for an ad:** `twitchAdBlockHQ.simulateAd(30)` pretends your session shows a
   30-second ad. `twitchAdBlockHQ.simulateAd(30, true)` pretends full-quality backups do too, which exercises
