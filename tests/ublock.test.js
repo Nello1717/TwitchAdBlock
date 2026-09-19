@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { fakeBrowserGlobals } = require('./fake-browser');
 
 const FILE = path.join(__dirname, '..', 'twitch-adblock-hq-ublock-origin.js');
 
@@ -29,29 +30,6 @@ function readUblockResources(text) {
         current = null;
     }
     return resources;
-}
-
-function fakeBrowserGlobals(storage = new Map()) {
-    const location = { hostname: 'www.twitch.tv', href: 'https://www.twitch.tv/somechannel', pathname: '/somechannel' };
-    const noop = () => {};
-    const sandbox = {
-        console: { log: noop, warn: noop, error: noop },
-        location,
-        document: { location, addEventListener: noop, querySelector: () => null, querySelectorAll: () => [], getElementsByTagName: () => [] },
-        localStorage: { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => storage.set(key, String(value)), removeItem: (key) => storage.delete(key) },
-        fetch: async () => ({}),
-        Worker: class Worker {},
-        XMLHttpRequest: class XMLHttpRequest { open() {} },
-        URL,
-        Blob,
-        setTimeout,
-        clearTimeout,
-        setInterval: () => 0,
-        clearInterval: noop,
-    };
-    const context = vm.createContext(sandbox);
-    vm.runInContext('var window = globalThis; var top = globalThis;', context);
-    return context;
 }
 
 test('uBlock Origin reads the complete script from the resource file', () => {
@@ -82,7 +60,7 @@ test('settings stored in full by version 1.1.3 or earlier pick up new defaults a
         forcePlayerType: 'popout', hideDisplayAds: true, showBanner: false, debug: false, tuning: {},
     };
     const storage = new Map([[KEY, JSON.stringify(legacy)]]);
-    let context = fakeBrowserGlobals(storage);
+    let context = fakeBrowserGlobals({ storage });
     vm.runInContext(script, context);
     assert.equal(context.twitchAdBlockHQ.getSettings().fallbackMode, 'lowres', 'old default replaced');
     assert.equal(context.twitchAdBlockHQ.getSettings().showBanner, false, 'chosen value kept');
@@ -90,7 +68,7 @@ test('settings stored in full by version 1.1.3 or earlier pick up new defaults a
 
     // Settings saved by newer versions only hold what the viewer changed, and are never migrated.
     storage.set(KEY, JSON.stringify({ fallbackMode: 'hold' }));
-    context = fakeBrowserGlobals(storage);
+    context = fakeBrowserGlobals({ storage });
     vm.runInContext(script, context);
     assert.equal(context.twitchAdBlockHQ.getSettings().fallbackMode, 'hold');
     context.twitchAdBlockHQ.setSettings({ debug: true });

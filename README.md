@@ -23,7 +23,7 @@ On Chromium browsers with Manifest V3 userscript managers, enable *Allow user sc
 4. Restart the browser.
 
 uBlock Origin keeps its downloaded copy of the script until the address changes; restarting or "Update now" doesn't
-refresh it. To get a new version, add or change a version suffix at the end of the address, e.g. `...ublock-origin.js?v=1.2.0`,
+refresh it. To get a new version, add or change a version suffix at the end of the address, e.g. `...ublock-origin.js?v=1.3.0`,
 and click *Apply changes*.
 
 Don't combine it with other Twitch-specific ad blockers.
@@ -90,6 +90,14 @@ and in chat (served from the Amazon ad CDN), and stream display ads. With `hideD
 hidden, muted and paused. The stream itself always plays from a `blob:` URL, so it can't be mistaken for one of them.
 Ads rendered inside cross-origin iframes can't be reached from a userscript.
 
+## Channel points bonus
+
+While you watch logged in, Twitch offers a channel points bonus every ~15 minutes: a *Claim Bonus* button next to the
+points balance under the chat. With `autoClaimBonus` (on by default), the script clicks it as soon as it appears, just
+as you would. It checks every 5 seconds and works with both of Twitch's chat layouts and in any language. Turn it off
+with `twitchAdBlockHQ.setSettings({ autoClaimBonus: false })`. `twitchAdBlockHQ.diagnostics()` shows how many bonuses
+were clicked (`bonus.clicks`).
+
 ## Settings
 
 Settings are stored in `localStorage` and changed from the browser console on twitch.tv:
@@ -112,6 +120,7 @@ twitchAdBlockHQ.resetSettings()
 | `forcePlayerType` | `'popout'` | Player type requested for your own session instead of `site` (`null` = unchanged). |
 | `hideDisplayAds` | `true` | Hide, mute and pause separate video ads and stream display ads (see above). |
 | `showBanner` | `true` | Show a small notice on the player while an ad is blocked, and the overlay while the picture waits for an ad-free stream or the player is being restarted. |
+| `autoClaimBonus` | `true` | Claim the channel points bonus as soon as it appears (see above). |
 | `debug` | `false` | Log decisions to the console (page and worker), including client-side ad requests. |
 | `tuning` | `{}` | Advanced: override timing values from `TUNING` in the script, e.g. `{ sessionWaitMs: 2000 }`. Unknown keys and invalid numbers are ignored. |
 
@@ -138,7 +147,7 @@ dropped, so the new defaults apply.
 
 ## Troubleshooting
 
-- **Is it running?** The console should show `[TwitchAdBlockHQ] v1.2.0 active`. With `debug: true` it also logs
+- **Is it running?** The console should show `[TwitchAdBlockHQ] v1.3.0 active`. With `debug: true` it also logs
   `worker hooks installed` when a stream loads.
 - **Try the ad path without waiting for an ad:** `twitchAdBlockHQ.simulateAd(30)` pretends your session shows a
   30-second ad. `twitchAdBlockHQ.simulateAd(30, true)` pretends full-quality backups do too, which exercises

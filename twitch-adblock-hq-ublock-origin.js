@@ -18,7 +18,7 @@ twitch-videoad.js text/javascript
 (function (root) {
     'use strict';
     if (/(^|\.)twitch\.tv$/.test(document.location.hostname) === false) { return; }
-    const VERSION = '1.2.0';
+    const VERSION = '1.3.0';
     const MESSAGE_TAG = '__twitchAdBlockHQ';
     const SETTINGS_STORAGE_KEY = 'twitchAdBlockHQ.settings';
     const DEFAULT_SETTINGS = {
@@ -50,6 +50,8 @@ twitch-videoad.js text/javascript
         hideDisplayAds: true,
         // Show a notice on the player while an ad is being blocked, and a clear "Ad break" screen while waiting.
         showBanner: true,
+        // Claim the channel points bonus ("Claim Bonus" next to the points balance) as soon as it appears. Logged in only.
+        autoClaimBonus: true,
         // Log decisions to the console.
         debug: false,
         // Advanced: override values from TUNING below, e.g. { sessionWaitMs: 2000 }.
@@ -962,7 +964,7 @@ twitch-videoad.js text/javascript
         if (Array.isArray(value.backupPlayerTypes)) result.backupPlayerTypes = value.backupPlayerTypes.map(String).filter(Boolean);
         if (Array.isArray(value.fallbackPlayerTypes)) result.fallbackPlayerTypes = value.fallbackPlayerTypes.map(String).filter(Boolean);
         if (value.forcePlayerType === null || typeof value.forcePlayerType === 'string') result.forcePlayerType = value.forcePlayerType || null;
-        for (const key of ['pauseDuringHold', 'resumeAtLiveEdge', 'keepBackupsWarm', 'hideDisplayAds', 'showBanner', 'debug']) {
+        for (const key of ['pauseDuringHold', 'resumeAtLiveEdge', 'keepBackupsWarm', 'hideDisplayAds', 'showBanner', 'autoClaimBonus', 'debug']) {
             if (typeof value[key] === 'boolean') result[key] = value[key];
         }
         result.tuning = {};
@@ -1372,6 +1374,43 @@ twitch-videoad.js text/javascript
         }
         setInterval(hideDisplayAds, 1000);
     }
+    // Channel points: while you watch logged in, Twitch offers a bonus every ~15 minutes as a "Claim Bonus" button next
+    // to the points balance under the chat. Click it the way a viewer would.
+    const bonus = { clicks: 0, lastClickAt: 0 };
+    function startBonusClaimer() {
+        setInterval(claimBonus, 5000);
+    }
+    function claimBonus() {
+        if (!settings.autoClaimBonus || Date.now() - bonus.lastClickAt < 10000) return;
+        const button = findBonusButton();
+        if (!button || button.disabled) return;
+        bonus.lastClickAt = Date.now();
+        bonus.clicks++;
+        note('claiming the channel points bonus', { page: root.location.pathname });
+        button.click();
+    }
+    function findBonusButton() {
+        const summary = document.querySelector('[data-test-selector="community-points-summary"], .community-points-summary');
+        if (!summary) return null;
+        const icon = summary.querySelector('.claimable-bonus__icon');
+        if (icon && icon.closest('button')) return icon.closest('button');
+        // Twitch's newer chat layout renders the button without that class: recognise it by the component behind it,
+        // which holds the available claim. Other buttons here (the points balance) aren't inside that component.
+        for (const button of summary.querySelectorAll('button')) {
+            const claimer = findClaimComponent(button);
+            if (claimer) return claimer.getClaim() ? button : null;
+        }
+        return null;
+    }
+    function findClaimComponent(element) {
+        const key = Object.keys(element).find((name) => name.startsWith('__reactFiber$') || name.startsWith('__reactInternalInstance$'));
+        let fiber = key ? element[key] : null;
+        for (let depth = 0; fiber && depth < 40; depth++, fiber = fiber.return) {
+            const node = fiber.stateNode;
+            if (node && typeof node.getClaim === 'function' && node.props && typeof node.props.claimCommunityPoints === 'function') return node;
+        }
+        return null;
+    }
     // Per-second playback samples of the stream's video element, for diagnostics.
     const samples = [];
     function startPlaybackSampler() {
@@ -1752,6 +1791,7 @@ twitch-videoad.js text/javascript
             overlay: waitOverlay.reason ? { reason: waitOverlay.reason, visible: waitOverlay.visible, seconds: Math.round((Date.now() - waitOverlay.since) / 1000) } : null,
             recovery: { armed: recovery.armedUntil > Date.now(), viewerPaused: recovery.viewerPaused, reloads: recovery.reloads, reloadable: !!findPlayerComponents().loader },
             videos,
+            bonus: { enabled: settings.autoClaimBonus, clicks: bonus.clicks, lastClick: bonus.lastClickAt ? new Date(bonus.lastClickAt).toISOString().slice(11, 19) : null, available: !!findBonusButton() },
             playbackLastMinute: samples.slice(-60).map((s) => `${s.at} ${s.fps}fps dropped:${s.dropped} speed:${s.rate} ${s.height}p${s.paused ? ' paused' : ''}`),
             events: events.slice(-60),
         };
@@ -1786,6 +1826,7 @@ twitch-videoad.js text/javascript
     hookFetch();
     hookWorker();
     startDisplayAdGuard();
+    startBonusClaimer();
     startPlaybackSampler();
     startPlaybackRecovery();
     exposeApi();
