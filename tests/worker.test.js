@@ -14,11 +14,14 @@ function createHarness(plan, settings = {}, tuning = {}, twitchOptions = {}) {
     const twitch = new FakeTwitch(plan, twitchOptions);
     const listeners = [];
     const statuses = [];
+    const reports = [];
     const scope = {
         fetch: (input) => twitch.fetch(typeof input === 'string' ? input : input.url),
         addEventListener: (type, listener) => listeners.push(listener),
         postMessage: (message) => {
-            if (message.type === 'status') {
+            if (message.type === 'sessions') {
+                reports.push(message.streams);
+            } else if (message.type === 'status') {
                 statuses.push(message.status);
             } else if (message.type === 'page-fetch') {
                 const body = JSON.parse(message.options.body);
@@ -40,6 +43,7 @@ function createHarness(plan, settings = {}, tuning = {}, twitchOptions = {}) {
     return {
         twitch,
         statuses,
+        reports,
         outputs,
         dispatch,
         async openStream() {
@@ -364,4 +368,34 @@ test('a reloaded player keeps the running backups, so its own preroll plays at f
     assert.equal(modes[0], 'backup', `the preroll plays at full quality from the start: ${modes}`);
     assert.ok(!modes.includes('lowres') && !modes.includes('hold'));
     assert.equal(harness.statuses.at(-1).mode, 'main');
+});
+
+// The page can't see the worker's state, so diagnostics() depends on this report to explain why an ad was waited out.
+test('reports the state of every backup session to the page', async () => {
+    const harness = createHarness((playerType, n) => (playerType === 'popout' && n === 1 ? { midrolls: [{ start: 1003, length: 8 }] } : {}), {}, { sessionReportMs: 0 });
+    const original = harness.twitch.fetch;
+    harness.twitch.fetch = (url) => (url.includes('player_type%22%3A%22embed') || url.includes('"player_type":"embed"')
+        ? Promise.resolve(new Response('', { status: 403 }))
+        : original.call(harness.twitch, url));
+    const [source] = await harness.openStream();
+    for (let i = 0; i < 8; i++) await harness.refresh(source.url);
+
+    const report = harness.reports.at(-1);
+    assert.ok(report && report.length, 'a session report reached the page');
+    const stream = report[0];
+    assert.equal(stream.channel, 'somechannel');
+    assert.equal(stream.playing, '1080p60');
+    assert.ok(stream.adActive, 'the report shows the ad the player session is in');
+    assert.ok(stream.adForSeconds >= 0);
+    const keys = stream.sessions.map((s) => s.key);
+    for (const type of DEFAULT_SETTINGS.backupPlayerTypes) {
+        assert.ok(keys.some((key) => key.includes(type)), `${type} appears in the report`);
+    }
+    assert.ok(keys.some((key) => key.startsWith('fallback:autoplay')), 'the low quality fallback appears too');
+    const fallback = stream.sessions.find((s) => s.key.startsWith('fallback:'));
+    assert.equal(fallback.state, 'ready');
+    assert.equal(fallback.qualities, '360p');
+    const failed = stream.sessions.find((s) => s.state === 'failed');
+    assert.ok(failed && /usher HTTP 403/.test(failed.error), `the failure reason is reported: ${failed && failed.error}`);
+    assert.ok(stream.failures.some((line) => /usher HTTP 403/.test(line)), 'and is kept as a failure');
 });

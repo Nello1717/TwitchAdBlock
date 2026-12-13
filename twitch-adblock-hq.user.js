@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch AdBlock HQ
 // @namespace    https://github.com/Nello1717/TwitchAdBlock
-// @version      1.3.1
+// @version      1.3.2
 // @description  Blocks Twitch ads without dropping the stream to low quality
 // @author       Nello
 // @license      MIT
@@ -32,7 +32,7 @@
 (function (root) {
     'use strict';
 
-    const VERSION = '1.3.1';
+    const VERSION = '1.3.2';
     const MESSAGE_TAG = '__twitchAdBlockHQ';
     const SETTINGS_STORAGE_KEY = 'twitchAdBlockHQ.settings';
 
@@ -91,6 +91,7 @@
         skipToLiveAfterHoldMs: 6000, // After holding this long, resume at the live edge instead of where playback paused
         holdRefreshMs: 2000, // Playlist refresh interval while the player is paused for an ad
         maxHoldMs: 300000, // Stop refreshing on the player's behalf after this long
+        sessionReportMs: 5000, // How often the worker sends the page its backup session table for diagnostics()
         holdPauseDelayMs: 1500, // Pause the player this long after a hold starts, before its quality selection reacts
     };
 
@@ -732,6 +733,7 @@
             const sourceClean = source && (source.id === 'main' ? mainClean : !source.playlist.hasAdMarkers && !Lib.hasAdSegments(source.playlist));
             const prefetch = sourceClean && sourceNewest && sourceNewest.gseq === timeline.lastGseq ? source.playlist.prefetch : [];
             const usingBackup = !!source && source.id !== 'main';
+            postSessionReport();
             reportStatus(stream, {
                 adActive: mainShowingAd || usingBackup,
                 mode: !source ? 'hold' : usingBackup ? (source.exact ? 'backup' : 'lowres') : 'main',
@@ -799,9 +801,11 @@
 
         function markSessionFailed(stream, session, reason) {
             session.state = 'failed';
+            session.error = String(reason);
             const failure = stream.failures.get(session.key) || { count: 0, at: 0 };
             failure.count++;
             failure.at = now();
+            failure.error = String(reason);
             stream.failures.set(session.key, failure);
             log(`backup ${session.key} failed (${failure.count}x): ${reason}`);
         }
@@ -1005,6 +1009,38 @@
             post({ type: 'status', status: full });
         }
 
+        // Snapshot of the backup sessions for twitchAdBlockHQ.diagnostics(). The page can't see the worker's state, so
+        // "why did it wait instead of showing a lower quality?" can only be answered from here.
+        function sessionReport() {
+            const time = now();
+            const seconds = (value) => (value ? Math.round((time - value) / 1000) : 0);
+            return [...streams.values()].map((stream) => ({
+                channel: stream.channel,
+                playing: stream.lastVariant ? stream.lastVariant.label : null,
+                codec: stream.lastVariant ? stream.lastVariant.codec : null,
+                adActive: !!stream.mainAdSince,
+                adForSeconds: seconds(stream.mainAdSince),
+                channelBreak: inChannelBreak(stream),
+                sessions: [...stream.sessions.values()].map((session) => ({
+                    key: session.key,
+                    state: session.state,
+                    ageSeconds: seconds(session.createdAt),
+                    adForSeconds: seconds(session.adSince),
+                    qualities: session.variants.filter((v) => v.height).map((v) => v.label).join(',') || null,
+                    codec: (session.variants.find((v) => v.height) || {}).codec || null,
+                    error: session.error || null,
+                })),
+                failures: [...stream.failures.entries()].map(([key, failure]) => `${key}: ${failure.count}x, last ${seconds(failure.at)}s ago (${failure.error || 'unknown'})`),
+            }));
+        }
+
+        let lastSessionReportAt = 0;
+        function postSessionReport() {
+            if (now() - lastSessionReportAt < tuning.sessionReportMs) return;
+            lastSessionReportAt = now();
+            post({ type: 'sessions', streams: sessionReport() });
+        }
+
         log('worker hooks installed');
     }
 
@@ -1035,6 +1071,7 @@
     const gqlContext = {};
     let settings = loadSettings();
     let lastStatus = null;
+    let workerReport = null;
 
     if (typeof root.twitchAdSolutionsVersion !== 'undefined') {
         console.warn('[TwitchAdBlockHQ] Another Twitch ad blocking script (TwitchAdSolutions) is active. Use only one of them.');
@@ -1301,6 +1338,8 @@
                 handleWorkerPageFetch(worker, data);
             } else if (data.type === 'status') {
                 onStatus(data.status);
+            } else if (data.type === 'sessions') {
+                workerReport = { at: Date.now(), streams: data.streams };
             }
         });
     }
@@ -1947,6 +1986,7 @@
             browser: navigator.userAgent,
             settings,
             status: lastStatus,
+            backups: workerReport ? Object.assign({ ageSeconds: Math.round((Date.now() - workerReport.at) / 1000) }, { streams: workerReport.streams }) : null,
             player: playerState,
             offlineShown: !!playerElement && playerElement.innerText.includes('OFFLINE'),
             overlay: waitOverlay.reason ? { reason: waitOverlay.reason, visible: waitOverlay.visible, seconds: Math.round((Date.now() - waitOverlay.since) / 1000) } : null,

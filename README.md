@@ -23,7 +23,7 @@ On Chromium browsers with Manifest V3 userscript managers, enable *Allow user sc
 4. Restart the browser.
 
 uBlock Origin keeps its downloaded copy of the script until the address changes; restarting or "Update now" doesn't
-refresh it. To get a new version, add or change a version suffix at the end of the address, e.g. `...ublock-origin.js?v=1.3.1`,
+refresh it. To get a new version, add or change a version suffix at the end of the address, e.g. `...ublock-origin.js?v=1.3.2`,
 and click *Apply changes*.
 
 Don't combine it with other Twitch-specific ad blockers.
@@ -160,7 +160,7 @@ dropped, so the new defaults apply.
 
 ## Troubleshooting
 
-- **Is it running?** The console should show `[TwitchAdBlockHQ] v1.3.1 active`. With `debug: true` it also logs
+- **Is it running?** The console should show `[TwitchAdBlockHQ] v1.3.2 active`. With `debug: true` it also logs
   `worker hooks installed` when a stream loads.
 - **Try the ad path without waiting for an ad:** `twitchAdBlockHQ.simulateAd(30)` pretends your session shows a
   30-second ad. `twitchAdBlockHQ.simulateAd(30, true)` pretends full-quality backups do too, which exercises
@@ -169,6 +169,9 @@ dropped, so the new defaults apply.
 - **Playback problems:** run `twitchAdBlockHQ.diagnostics()` while it happens. It prints the player state, every
   video element (frames, dropped frames, buffer), the playback rate of the last minute and the script's recent actions,
   including any automatic restarts or reloads of the player.
+- **Waiting instead of playing a lower quality?** The same output lists every backup session under `backups`: which
+  player types are open, which are ready, how long each has been in an ad of its own, and why any of them failed
+  (`failures`). If no session is ready and ad-free, there is nothing the script can show except the wait screen.
 
 ## Development
 
