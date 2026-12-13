@@ -18,7 +18,7 @@ twitch-videoad.js text/javascript
 (function (root) {
     'use strict';
     if (/(^|\.)twitch\.tv$/.test(document.location.hostname) === false) { return; }
-    const VERSION = '1.3.3';
+    const VERSION = '1.3.4';
     const MESSAGE_TAG = '__twitchAdBlockHQ';
     const SETTINGS_STORAGE_KEY = 'twitchAdBlockHQ.settings';
     const DEFAULT_SETTINGS = {
@@ -181,15 +181,24 @@ twitch-videoad.js text/javascript
             const filled = Number(attributes['X-TV-TWITCH-AD-POD-FILLED-DURATION']) || 0;
             return { startsAt, duration, length, position, filled };
         }
+        // The time of the playlist's newest segment, in seconds: Twitch's clock as of this response. The
+        // X-SERVER-TIME of the timestamp DATERANGE is the time the playlist was created and never moves, so it
+        // would make an ad break look as long as the session is old.
+        function liveEdgeTime(playlist) {
+            const last = playlist.segments[playlist.segments.length - 1];
+            if (!last || !Number.isFinite(last.pdtMs)) return null;
+            return last.pdtMs / 1000 + (last.duration || 0);
+        }
         // How much of the ad break is left, in seconds, or null when the playlist doesn't say. The ads still to come
         // in this break ("pod") are assumed to be as long as the ones Twitch already filled it with.
         function adBreakRemainingSeconds(playlist) {
             const pod = playlist.adBreak;
-            if (!pod || !playlist.serverTime) return null;
+            const now = liveEdgeTime(playlist);
+            if (!pod || !now) return null;
             const perAd = pod.length > 0 && pod.filled > 0 ? pod.filled / pod.length : pod.duration;
             const left = Math.max(0, pod.length - pod.position - 1);
             const endsAt = pod.startsAt + (pod.duration || perAd) + left * perAd;
-            const remaining = endsAt - playlist.serverTime;
+            const remaining = endsAt - now;
             if (!Number.isFinite(remaining) || remaining < 0 || remaining > 1800) return null;
             return Math.round(remaining);
         }
@@ -204,7 +213,6 @@ twitch-videoad.js text/javascript
                 dateRanges: [],
                 hasAdMarkers: false,
                 adBreak: null,
-                serverTime: null,
                 endList: false,
             };
             let pdt = null;
@@ -258,9 +266,6 @@ twitch-videoad.js text/javascript
                     const className = attributes.CLASS || '';
                     if (isAdDateRangeClass(className) || line.includes('X-TV-TWITCH-AD') || line.includes('SCTE35-OUT')) {
                         playlist.hasAdMarkers = true;
-                    }
-                    if (className === 'timestamp' && attributes['X-SERVER-TIME']) {
-                        playlist.serverTime = Number(attributes['X-SERVER-TIME']) || null;
                     }
                     if (className === 'twitch-stitched-ad') {
                         const pod = parseAdPod(attributes);
@@ -456,6 +461,7 @@ twitch-videoad.js text/javascript
             parseMaster,
             parseMedia,
             adBreakRemainingSeconds,
+            liveEdgeTime,
             matchVariant,
             qualityScore,
             rememberSequence,

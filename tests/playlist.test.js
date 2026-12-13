@@ -268,38 +268,43 @@ test('renderTimeline with no segments yields a valid empty live playlist', () =>
 });
 
 // Shapes taken from a real break on twitch.tv: one DATERANGE per ad, with the length of the pod it belongs to.
-function adPlaylist({ start, duration = 30.235, length = 1, position = 0, filled = 30, serverTime }) {
-    return `#EXTM3U
-#EXT-X-VERSION:3
-#EXT-X-TARGETDURATION:6
-#EXT-X-MEDIA-SEQUENCE:0
-#EXT-X-DATERANGE:ID="playlist-creation-1797187160",CLASS="timestamp",START-DATE="${start}",END-ON-NEXT=YES,X-SERVER-TIME="${serverTime}"
-#EXT-X-DATERANGE:ID="stitched-ad-1797187160",CLASS="twitch-stitched-ad",START-DATE="${start}",DURATION=${duration},X-TV-TWITCH-AD-POD-FILLED-DURATION="${filled}",X-TV-TWITCH-AD-POD-LENGTH="${length}",X-TV-TWITCH-AD-POD-POSITION="${position}",X-TV-TWITCH-AD-ROLL-TYPE="MIDROLL"
-#EXT-X-PROGRAM-DATE-TIME:${start}
-#EXTINF:2.002,Amazon|2474283100495.0
-https://edge.test/ad/ad-0.ts
-`;
+// `elapsed` is how long the break has been running: Twitch's clock is read from the newest segment, because the
+// X-SERVER-TIME of the timestamp DATERANGE stays at the time the playlist was created.
+function adPlaylist({ startedAt, elapsed, duration = 30.235, length = 1, position = 0, filled = 30 }) {
+    const start = Date.parse(startedAt);
+    const lines = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:6', '#EXT-X-MEDIA-SEQUENCE:0',
+        `#EXT-X-DATERANGE:ID="playlist-creation-1",CLASS="timestamp",START-DATE="${startedAt}",END-ON-NEXT=YES,X-SERVER-TIME="1789264318.82"`,
+        `#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="${startedAt}",DURATION=${duration},X-TV-TWITCH-AD-POD-FILLED-DURATION="${filled}",X-TV-TWITCH-AD-POD-LENGTH="${length}",X-TV-TWITCH-AD-POD-POSITION="${position}",X-TV-TWITCH-AD-ROLL-TYPE="MIDROLL"`];
+    for (let at = 0; at < elapsed; at += 2) {
+        lines.push(`#EXT-X-PROGRAM-DATE-TIME:${new Date(start + at * 1000).toISOString()}`);
+        lines.push('#EXTINF:2.000,Amazon|2474283100495.0');
+        lines.push(`https://edge.test/ad/ad-${at}.ts`);
+    }
+    return lines.join('\n') + '\n';
 }
 
 test('reads how much of an ad break is left from the pod it announces', () => {
-    // A single 30 s ad that started 10 s ago (server time 1797187170 vs START-DATE 1797187160).
-    const single = Lib.parseMedia(adPlaylist({ start: '2026-12-13T18:39:20.000Z', serverTime: '1797187170' }));
+    // A single 30 s ad, ten seconds in.
+    const single = Lib.parseMedia(adPlaylist({ startedAt: '2026-12-13T18:39:20.000Z', elapsed: 10 }));
     assert.equal(single.adBreak.length, 1);
-    assert.equal(single.serverTime, 1797187170);
     assert.equal(Lib.adBreakRemainingSeconds(single), 20);
 
-    // A pod of six 30 s ads, on its third ad (position 2), five seconds in: 25 + 3 * 30 left.
-    const pod = Lib.parseMedia(adPlaylist({ start: '2026-12-13T18:39:20.000Z', serverTime: '1797187165', length: 6, position: 2, filled: 180 }));
-    assert.equal(Lib.adBreakRemainingSeconds(pod), 115);
+    // A pod of six 30 s ads, on its third ad (position 2), six seconds into that ad: 24 + 3 * 30 left.
+    const pod = Lib.parseMedia(adPlaylist({ startedAt: '2026-12-13T18:39:20.000Z', elapsed: 5, length: 6, position: 2, filled: 180 }));
+    assert.equal(Lib.adBreakRemainingSeconds(pod), 114);
 
-    // Nothing to go on: no ad, or an ad without the playlist's server time.
+    // The ad break of a session that has been running for a while is no longer than the one of a fresh session:
+    // the clock comes from the newest segment, not from the playlist's creation time.
+    const old = Lib.parseMedia(adPlaylist({ startedAt: '2026-12-13T19:47:00.000Z', elapsed: 10 }));
+    assert.equal(Lib.adBreakRemainingSeconds(old), 20);
+
+    // Nothing to go on: no ad at all, or an ad break with no segment to read the time from.
     assert.equal(Lib.adBreakRemainingSeconds(Lib.parseMedia(clean(10, 3))), null);
-    const noTime = Lib.parseMedia(adPlaylist({ start: '2026-12-13T18:39:20.000Z', serverTime: '' }));
-    assert.equal(Lib.adBreakRemainingSeconds(noTime), null);
+    assert.equal(Lib.adBreakRemainingSeconds(Lib.parseMedia(adPlaylist({ startedAt: '2026-12-13T18:39:20.000Z', elapsed: 0 }))), null);
 
-    // A stale playlist must not promise a time that has passed, and a nonsense duration is ignored.
-    const over = Lib.parseMedia(adPlaylist({ start: '2026-12-13T18:39:20.000Z', serverTime: '1797187260' }));
+    // A stale playlist must not promise a time that has passed, and a nonsense pod is ignored.
+    const over = Lib.parseMedia(adPlaylist({ startedAt: '2026-12-13T18:39:20.000Z', elapsed: 90 }));
     assert.equal(Lib.adBreakRemainingSeconds(over), null);
-    const absurd = Lib.parseMedia(adPlaylist({ start: '2026-12-13T18:39:20.000Z', serverTime: '1797187160', length: 400, filled: 12000 }));
+    const absurd = Lib.parseMedia(adPlaylist({ startedAt: '2026-12-13T18:39:20.000Z', elapsed: 2, length: 400, filled: 12000 }));
     assert.equal(Lib.adBreakRemainingSeconds(absurd), null);
 });
