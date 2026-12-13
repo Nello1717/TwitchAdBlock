@@ -72,3 +72,21 @@ test('finds the bonus button in the newer chat layout through the claim componen
     runPage(none.summary)();
     assert.equal(none.claimButton.clicks + none.balance.clicks, 0, 'nothing clicked without an available claim');
 });
+
+// Ads Twitch plays on the page instead of in the stream can't be removed from playlists. diagnostics() counts their
+// requests, so a report of "the stream stops for the whole ad" can be told apart from a stream ad that was blocked.
+test('counts client-side ad requests for diagnostics', async () => {
+    const context = fakeBrowserGlobals({ intervals: [] });
+    vm.runInContext(SOURCE, context);
+    assert.equal(context.twitchAdBlockHQ.diagnostics().clientSideAds.requests, 0);
+
+    await context.fetch('https://edge.ads.twitch.tv/v1/ad?bp=viewer');
+    await context.fetch('https://edge.ads.twitch.tv/v1/ad?bp=viewer');
+    await context.fetch('https://gql.twitch.tv/gql');
+    await context.fetch('https://usher.ttvnw.net/api/channel/hls/somechannel.m3u8');
+
+    const report = context.twitchAdBlockHQ.diagnostics();
+    assert.equal(report.clientSideAds.requests, 2, 'only the ad service requests are counted');
+    assert.equal(report.clientSideAds.byType.viewer, 2, 'counted per ad break position');
+    assert.ok(report.clientSideAds.lastSecondsAgo !== null);
+});

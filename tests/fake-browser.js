@@ -12,6 +12,7 @@ function fakeBrowserGlobals({ storage = new Map(), querySelector = () => null, i
     const sandbox = {
         console: { log: noop, warn: noop, error: noop },
         location,
+        navigator: { userAgent: 'fake-browser' },
         document: { location, addEventListener: noop, querySelector, querySelectorAll: () => [], getElementsByTagName: () => [] },
         localStorage: { getItem: (key) => (storage.has(key) ? storage.get(key) : null), setItem: (key, value) => storage.set(key, String(value)), removeItem: (key) => storage.delete(key) },
         fetch: async () => ({}),

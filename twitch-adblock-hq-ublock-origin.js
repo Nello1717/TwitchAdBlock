@@ -18,7 +18,7 @@ twitch-videoad.js text/javascript
 (function (root) {
     'use strict';
     if (/(^|\.)twitch\.tv$/.test(document.location.hostname) === false) { return; }
-    const VERSION = '1.3.2';
+    const VERSION = '1.3.3';
     const MESSAGE_TAG = '__twitchAdBlockHQ';
     const SETTINGS_STORAGE_KEY = 'twitchAdBlockHQ.settings';
     const DEFAULT_SETTINGS = {
@@ -170,6 +170,29 @@ twitch-videoad.js text/javascript
         function isAdDateRangeClass(className) {
             return /(^|-)ad(-|$)/.test(className) || className.includes('stitched');
         }
+        // Each ad of a break is announced with its own DATERANGE, which also says how many ads the break ("pod")
+        // holds and which one this is. All times in seconds, on Twitch's clock.
+        function parseAdPod(attributes) {
+            const startsAt = Date.parse(attributes['START-DATE'] || '') / 1000;
+            if (!Number.isFinite(startsAt)) return null;
+            const duration = Number(attributes.DURATION) || 0;
+            const length = Number(attributes['X-TV-TWITCH-AD-POD-LENGTH']) || 1;
+            const position = Number(attributes['X-TV-TWITCH-AD-POD-POSITION']) || 0;
+            const filled = Number(attributes['X-TV-TWITCH-AD-POD-FILLED-DURATION']) || 0;
+            return { startsAt, duration, length, position, filled };
+        }
+        // How much of the ad break is left, in seconds, or null when the playlist doesn't say. The ads still to come
+        // in this break ("pod") are assumed to be as long as the ones Twitch already filled it with.
+        function adBreakRemainingSeconds(playlist) {
+            const pod = playlist.adBreak;
+            if (!pod || !playlist.serverTime) return null;
+            const perAd = pod.length > 0 && pod.filled > 0 ? pod.filled / pod.length : pod.duration;
+            const left = Math.max(0, pod.length - pod.position - 1);
+            const endsAt = pod.startsAt + (pod.duration || perAd) + left * perAd;
+            const remaining = endsAt - playlist.serverTime;
+            if (!Number.isFinite(remaining) || remaining < 0 || remaining > 1800) return null;
+            return Math.round(remaining);
+        }
         function parseMedia(text, knownSequenceByUri) {
             const lines = String(text).replace(/\r/g, '').split('\n');
             const playlist = {
@@ -180,6 +203,8 @@ twitch-videoad.js text/javascript
                 prefetch: [],
                 dateRanges: [],
                 hasAdMarkers: false,
+                adBreak: null,
+                serverTime: null,
                 endList: false,
             };
             let pdt = null;
@@ -229,9 +254,17 @@ twitch-videoad.js text/javascript
                 } else if (line.startsWith('#EXT-X-TARGETDURATION:')) {
                     playlist.targetDuration = parseInt(line.slice(22), 10) || 0;
                 } else if (line.startsWith('#EXT-X-DATERANGE:')) {
-                    const className = parseAttributes(line.slice(17)).CLASS || '';
+                    const attributes = parseAttributes(line.slice(17));
+                    const className = attributes.CLASS || '';
                     if (isAdDateRangeClass(className) || line.includes('X-TV-TWITCH-AD') || line.includes('SCTE35-OUT')) {
                         playlist.hasAdMarkers = true;
+                    }
+                    if (className === 'timestamp' && attributes['X-SERVER-TIME']) {
+                        playlist.serverTime = Number(attributes['X-SERVER-TIME']) || null;
+                    }
+                    if (className === 'twitch-stitched-ad') {
+                        const pod = parseAdPod(attributes);
+                        if (pod && (!playlist.adBreak || pod.startsAt > playlist.adBreak.startsAt)) playlist.adBreak = pod;
                     }
                     playlist.dateRanges.push({ line, className });
                 } else if (line.startsWith('#EXT-X-TWITCH-PREFETCH:')) {
@@ -422,6 +455,7 @@ twitch-videoad.js text/javascript
             codecFamily,
             parseMaster,
             parseMedia,
+            adBreakRemainingSeconds,
             matchVariant,
             qualityScore,
             rememberSequence,
@@ -687,6 +721,7 @@ twitch-videoad.js text/javascript
                 resumedAfterGap: !!change.resumedAfterGap,
                 changedRendition: !!change.changedRendition,
                 channelBreak: mainShowingAd && inChannelBreak(stream),
+                adRemaining: mainShowingAd ? Lib.adBreakRemainingSeconds(main) : null,
             });
             if (settings.debug && timeline.segments.length) {
                 const last = timeline.segments[timeline.segments.length - 1];
@@ -926,9 +961,9 @@ twitch-videoad.js text/javascript
             };
         }
         function reportStatus(stream, status) {
-            const full = Object.assign({ channel: stream.channel, adActive: false, mode: null, quality: null, sourceQuality: null, source: null, resumedAfterGap: false, changedRendition: false, channelBreak: false }, status);
+            const full = Object.assign({ channel: stream.channel, adActive: false, mode: null, quality: null, sourceQuality: null, source: null, resumedAfterGap: false, changedRendition: false, channelBreak: false, adRemaining: null }, status);
             const disrupted = full.resumedAfterGap || full.changedRendition;
-            const key = JSON.stringify(Object.assign({}, full, { resumedAfterGap: false, changedRendition: false }));
+            const key = JSON.stringify(Object.assign({}, full, { resumedAfterGap: false, changedRendition: false, adRemaining: null }));
             if (key === stream.statusKey && !disrupted) return;
             stream.statusKey = key;
             if (full.adActive !== stream.adActive) {
@@ -1077,15 +1112,18 @@ twitch-videoad.js text/javascript
         Object.defineProperty(fn, 'name', { value: name, configurable: true });
         return fn;
     }
-    // Debug aid: client-side ad requests are delivered outside the stream and can't be handled via playlists.
-    const clientAdRequests = {};
+    // Client-side ads are delivered outside the stream, so playlist handling can't remove them. Counting the requests
+    // tells an ad break the script can block apart from one Twitch runs on the page itself.
+    const clientAdRequests = { total: 0, byType: {}, lastAt: 0 };
     function noteClientAdRequest(url) {
-        if (!settings.debug || !String(url).includes('edge.ads.twitch.tv')) return;
+        if (!String(url).includes('edge.ads.twitch.tv')) return;
         const type = /[?&]bp=(\w+)/.exec(url);
         const key = type ? type[1] : 'unknown';
-        clientAdRequests[key] = (clientAdRequests[key] || 0) + 1;
-        if (clientAdRequests[key] === 1 || clientAdRequests[key] % 10 === 0) {
-            console.log(`[TwitchAdBlockHQ] client-side ad request (${key}) #${clientAdRequests[key]}, stream ad blocking active: ${!!(lastStatus && lastStatus.adActive)}`);
+        clientAdRequests.total++;
+        clientAdRequests.lastAt = Date.now();
+        clientAdRequests.byType[key] = (clientAdRequests.byType[key] || 0) + 1;
+        if (settings.debug && (clientAdRequests.byType[key] === 1 || clientAdRequests.byType[key] % 10 === 0)) {
+            console.log(`[TwitchAdBlockHQ] client-side ad request (${key}) #${clientAdRequests.byType[key]}, stream ad blocking active: ${!!(lastStatus && lastStatus.adActive)}`);
         }
     }
     function hookFetch() {
@@ -1280,6 +1318,8 @@ twitch-videoad.js text/javascript
             // Keep naming the quality being watched, not the one automatic quality steps down to while starved.
             showWaitOverlay('hold', waitOverlay.reason === 'hold' && waitOverlay.detail ? waitOverlay.detail : status.quality);
             waitOverlay.channelBreak = !!status.channelBreak;
+            // Twitch says how long the break runs; show that instead of a stopwatch nobody can judge.
+            if (status.adRemaining) waitOverlay.endsAt = Date.now() + status.adRemaining * 1000;
         } else if (waitOverlay.reason === 'hold') {
             showWaitOverlay('resuming', 'The ad is over');
         }
@@ -1541,7 +1581,7 @@ twitch-videoad.js text/javascript
     }
     // Covers the player while it waits for an ad-free stream or is being restarted, so Twitch's OFFLINE screen or a
     // frozen picture doesn't look like a crash. Only shown once the picture has actually stopped; clicks go through.
-    const waitOverlay = { reason: null, detail: '', channelBreak: false, since: 0, element: null, timer: null, video: null, lastTime: -1, lastProgressAt: 0, visible: false };
+    const waitOverlay = { reason: null, detail: '', channelBreak: false, endsAt: 0, since: 0, element: null, timer: null, video: null, lastTime: -1, lastProgressAt: 0, visible: false };
     function showWaitOverlay(reason, detail) {
         if (waitOverlay.reason !== reason) waitOverlay.since = Date.now();
         waitOverlay.reason = reason;
@@ -1554,7 +1594,7 @@ twitch-videoad.js text/javascript
     }
     function hideWaitOverlay() {
         clearInterval(waitOverlay.timer);
-        Object.assign(waitOverlay, { reason: null, timer: null, video: null, lastTime: -1 });
+        Object.assign(waitOverlay, { reason: null, timer: null, video: null, lastTime: -1, endsAt: 0 });
         setWaitOverlayVisible(false);
     }
     function updateWaitOverlay() {
@@ -1575,11 +1615,14 @@ twitch-videoad.js text/javascript
             setWaitOverlayVisible(false);
             return;
         }
-        const seconds = Math.floor((now - waitOverlay.since) / 1000);
-        const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+        const left = waitOverlay.endsAt ? Math.round((waitOverlay.endsAt - now) / 1000) : 0;
+        const seconds = left > 0 ? left : Math.floor((now - waitOverlay.since) / 1000);
+        const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+        // Once Twitch's own estimate runs out, don't start a second clock: the break is about to end.
+        const when = waitOverlay.endsAt ? (left > 0 ? `about ${clock} left` : 'any moment now') : clock;
         if (waitOverlay.reason === 'hold') {
             const waitingFor = waitOverlay.channelBreak ? 'the channel-wide ad break to end' : `an ad-free ${[waitOverlay.detail, 'stream'].filter(Boolean).join(' ')}`;
-            setWaitOverlayVisible(true, 'Ad break blocked', `Waiting for ${waitingFor} · ${elapsed}`);
+            setWaitOverlayVisible(true, 'Ad break blocked', `Waiting for ${waitingFor} · ${when}`);
         } else {
             setWaitOverlayVisible(true, 'Resuming the stream…', waitOverlay.detail);
         }
@@ -1866,6 +1909,7 @@ twitch-videoad.js text/javascript
             overlay: waitOverlay.reason ? { reason: waitOverlay.reason, visible: waitOverlay.visible, seconds: Math.round((Date.now() - waitOverlay.since) / 1000) } : null,
             recovery: { armed: recovery.armedUntil > Date.now(), viewerPaused: recovery.viewerPaused, reloads: recovery.reloads, reloadable: !!findPlayerComponents().loader },
             videos,
+            clientSideAds: { requests: clientAdRequests.total, byType: clientAdRequests.byType, lastSecondsAgo: clientAdRequests.lastAt ? Math.round((Date.now() - clientAdRequests.lastAt) / 1000) : null },
             bonus: { enabled: settings.autoClaimBonus, clicks: bonus.clicks, lastClick: bonus.lastClickAt ? new Date(bonus.lastClickAt).toISOString().slice(11, 19) : null, available: !!findBonusButton() },
             playbackLastMinute: samples.slice(-60).map((s) => `${s.at} ${s.fps}fps dropped:${s.dropped} speed:${s.rate} ${s.height}p${s.paused ? ' paused' : ''}`),
             events: events.slice(-60),

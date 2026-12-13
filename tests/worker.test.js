@@ -399,3 +399,16 @@ test('reports the state of every backup session to the page', async () => {
     assert.ok(failed && /usher HTTP 403/.test(failed.error), `the failure reason is reported: ${failed && failed.error}`);
     assert.ok(stream.failures.some((line) => /usher HTTP 403/.test(line)), 'and is kept as a failure');
 });
+
+// The wait screen counts down with this, so the viewer sees how long an ad break still runs.
+test('passes on how much of the ad break is left', async () => {
+    const harness = createHarness(() => ({ preroll: 5 }), { fallbackMode: 'hold' });
+    const [source] = await harness.openStream();
+    for (let i = 0; i < 10; i++) await harness.refresh(source.url);
+
+    const holding = harness.statuses.filter((status) => status.mode === 'hold');
+    assert.ok(holding.length, 'the player waits while every session is in its preroll');
+    const remaining = holding[0].adRemaining;
+    assert.ok(remaining > 0 && remaining <= 10, `a sane countdown, got ${remaining}`);
+    assert.ok(harness.statuses.some((status) => status.mode === 'main' && status.adRemaining === null), 'and nothing once the ad is over');
+});

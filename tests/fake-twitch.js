@@ -6,7 +6,8 @@
 //  - a session that starts with a preroll numbers its segments from 0 (MEDIA-SEQUENCE), while
 //    #EXT-X-TWITCH-LIVE-SEQUENCE carries the channel-wide number of the first live segment
 //  - such sessions label live segments with a program date time that is ~780ms off
-//  - ad segments are titled "Amazon|..." and announced by a twitch-stitched-ad DATERANGE
+//  - ad segments are titled "Amazon|..." and announced by a twitch-stitched-ad DATERANGE that carries the length of
+//    the ad pod, next to a timestamp DATERANGE with Twitch's own clock
 //  - some breaks only announce the ad (DATERANGE markers) while every segment stays live
 //  - channel-wide breaks (seen on 24/7 channels) reach every full quality session at once; a session opened during one
 //    joins it a few ticks later with a full break of its own. The 360p autoplay/android session stays ad-free.
@@ -75,6 +76,19 @@ class FakeTwitch {
         });
     }
 
+    // The break (preroll, midroll, channel-wide break or marker-only) that covers this tick, in ticks.
+    adBreakAt(session, tick) {
+        if (session.preroll && tick < session.start + session.preroll) return { start: session.start, length: session.preroll };
+        const planned = [...session.midrolls, ...session.markerOnly].find((m) => tick >= m.start && tick < m.start + m.length);
+        if (planned) return { start: planned.start, length: planned.length };
+        const channelBreak = this.channelBreaks.find((b) => tick >= b.start && tick < b.start + b.length);
+        if (channelBreak) {
+            const start = session.start <= channelBreak.start ? channelBreak.start : session.start + (channelBreak.joinDelay || 3);
+            return { start, length: channelBreak.length };
+        }
+        return { start: tick, length: 1 };
+    }
+
     mediaPlaylist(id, variantName) {
         const session = this.sessions.get(id);
         const relative = session.preroll > 0;
@@ -106,9 +120,13 @@ class FakeTwitch {
         }
         lines.push('#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:6', `#EXT-X-MEDIA-SEQUENCE:${mediaSequence}`);
         if (liveSequence !== null) lines.push(`#EXT-X-TWITCH-LIVE-SEQUENCE:${liveSequence}`);
-        lines.push(`#EXT-X-DATERANGE:ID="playlist-creation-1",CLASS="timestamp",START-DATE="2026-09-13T01:00:00.000Z",END-ON-NEXT=YES,X-SERVER-TIME="1789264318.82"`);
+        const serverTime = (BASE_TIME + this.tick * 2000) / 1000;
+        lines.push(`#EXT-X-DATERANGE:ID="playlist-creation-1",CLASS="timestamp",START-DATE="${new Date(BASE_TIME + this.tick * 2000).toISOString()}",END-ON-NEXT=YES,X-SERVER-TIME="${serverTime.toFixed(2)}"`);
         if (hasAds || session.markerOnly.some((m) => this.tick >= m.start && this.tick < m.start + m.length)) {
-            lines.push('#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="2026-09-13T01:00:00.000Z",DURATION=30.000,X-TV-TWITCH-AD-ROLL-TYPE="PREROLL"');
+            const break_ = this.adBreakAt(session, this.tick);
+            const startDate = new Date(BASE_TIME + break_.start * 2000).toISOString();
+            const duration = (break_.length * 2).toFixed(3);
+            lines.push(`#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="${startDate}",DURATION=${duration},X-TV-TWITCH-AD-POD-FILLED-DURATION="${duration}",X-TV-TWITCH-AD-POD-LENGTH="1",X-TV-TWITCH-AD-POD-POSITION="0",X-TV-TWITCH-AD-ROLL-TYPE="PREROLL"`);
         }
         lines.push(...body);
         if (!previousWasAd) {
