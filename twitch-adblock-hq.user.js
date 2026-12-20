@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch AdBlock HQ
 // @namespace    https://github.com/Nello1717/TwitchAdBlock
-// @version      1.3.4
+// @version      1.3.5
 // @description  Blocks Twitch ads without dropping the stream to low quality
 // @author       Nello
 // @license      MIT
@@ -32,7 +32,7 @@
 (function (root) {
     'use strict';
 
-    const VERSION = '1.3.4';
+    const VERSION = '1.3.5';
     const MESSAGE_TAG = '__twitchAdBlockHQ';
     const SETTINGS_STORAGE_KEY = 'twitchAdBlockHQ.settings';
 
@@ -1705,9 +1705,15 @@
 
     // Covers the player while it waits for an ad-free stream or is being restarted, so Twitch's OFFLINE screen or a
     // frozen picture doesn't look like a crash. Only shown once the picture has actually stopped; clicks go through.
-    const waitOverlay = { reason: null, detail: '', channelBreak: false, endsAt: 0, since: 0, element: null, timer: null, video: null, lastTime: -1, lastProgressAt: 0, visible: false };
+    const waitOverlay = { reason: null, detail: '', channelBreak: false, endsAt: 0, since: 0, element: null, timer: null, video: null, streamVideo: null, lastTime: -1, lastProgressAt: 0, visible: false };
     function showWaitOverlay(reason, detail) {
-        if (waitOverlay.reason !== reason) waitOverlay.since = Date.now();
+        // The element the stream plays in when the wait starts. While an ad is being waited out, Twitch sometimes
+        // replaces the player with its OFFLINE screen, which plays the channel's last video: that is not the stream
+        // coming back, and the notice has to stay up.
+        if (waitOverlay.reason !== reason) {
+            waitOverlay.since = Date.now();
+            waitOverlay.streamVideo = findVideo();
+        }
         waitOverlay.reason = reason;
         waitOverlay.detail = detail || '';
         if (!waitOverlay.timer) {
@@ -1719,7 +1725,7 @@
 
     function hideWaitOverlay() {
         clearInterval(waitOverlay.timer);
-        Object.assign(waitOverlay, { reason: null, timer: null, video: null, lastTime: -1, endsAt: 0 });
+        Object.assign(waitOverlay, { reason: null, timer: null, video: null, streamVideo: null, lastTime: -1, endsAt: 0 });
         setWaitOverlayVisible(false);
     }
 
@@ -1727,7 +1733,9 @@
         const now = Date.now();
         const video = findVideo();
         // A new video element (after a reload) starts from its own time: only count progress on the same element.
-        if (video && video === waitOverlay.video && !video.paused && video.readyState >= 3 && video.currentTime !== waitOverlay.lastTime) {
+        // While holding, only the element the stream was playing in counts (see showWaitOverlay).
+        const playingTheStream = waitOverlay.reason !== 'hold' || video === waitOverlay.streamVideo;
+        if (video && video === waitOverlay.video && playingTheStream && !video.paused && video.readyState >= 3 && video.currentTime !== waitOverlay.lastTime) {
             waitOverlay.lastProgressAt = now;
         }
         waitOverlay.video = video;

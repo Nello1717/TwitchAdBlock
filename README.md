@@ -23,7 +23,7 @@ On Chromium browsers with Manifest V3 userscript managers, enable *Allow user sc
 4. Restart the browser.
 
 uBlock Origin keeps its downloaded copy of the script until the address changes; restarting or "Update now" doesn't
-refresh it. To get a new version, add or change a version suffix at the end of the address, e.g. `...ublock-origin.js?v=1.3.4`,
+refresh it. To get a new version, add or change a version suffix at the end of the address, e.g. `...ublock-origin.js?v=1.3.5`,
 and click *Apply changes*.
 
 Don't combine it with other Twitch-specific ad blockers.
@@ -86,8 +86,10 @@ These observations come from live twitch.tv playlists (September 2026):
    - `hold`: never lower the quality. The picture stops behind an *Ad break blocked* overlay while the script keeps
      checking. The overlay says how much of the break is still to come when Twitch's playlist announces the length
      of the ad pod, and otherwise counts how long it has been waiting. As soon as your session or a backup is ad-free at your quality, playback continues at the
-     live edge. Twitch's player often stops itself during such a wait and can stay stuck behind its OFFLINE screen, so
-     when the wait ends the script reloads the player on the same, now ad-free session (no new ad). If playback stops
+     live edge. Twitch's player often stops itself during such a wait, and Twitch then swaps the page to its offline
+     channel layout (the *Most Recent Video* panel) and plays the channel's last video there: the overlay stays up
+     over it, so the wait is still explained, and when the wait ends the script reloads the player on the same, now
+     ad-free session (no new ad). If playback stops
      at another time within 10 minutes of an ad, it starts the player again and, if that doesn't help within about 12
      seconds, reloads it. A *Resuming the stream…* overlay covers the player meanwhile.
 
@@ -167,7 +169,7 @@ dropped, so the new defaults apply.
 
 ## Troubleshooting
 
-- **Is it running?** The console should show `[TwitchAdBlockHQ] v1.3.4 active`. With `debug: true` it also logs
+- **Is it running?** The console should show `[TwitchAdBlockHQ] v1.3.5 active`. With `debug: true` it also logs
   `worker hooks installed` when a stream loads.
 - **Try the ad path without waiting for an ad:** `twitchAdBlockHQ.simulateAd(30)` pretends your session shows a
   30-second ad. `twitchAdBlockHQ.simulateAd(30, true)` pretends full-quality backups do too, which exercises
